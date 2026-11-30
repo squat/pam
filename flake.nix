@@ -163,6 +163,10 @@
               hooks = {
                 actionlint.enable = true;
                 nixfmt.enable = true;
+                nixfmt.excludes = [
+                  "vendor"
+                  "examples/pam_.*/vendor"
+                ];
                 gofmt.enable = true;
                 gofmt.excludes = [
                   "vendor"

@@ -10,16 +10,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: DeterminateSystems/nix-installer-action@v23
-      - uses: DeterminateSystems/flakehub-cache-action@v3
+      - uses: DeterminateSystems/determinate-nix-action@v3.24.3
+      - uses: DeterminateSystems/magic-nix-cache-action@v15
       - run: nix build .#pam_spicedb .#pam_print
 
-  lint:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: DeterminateSystems/nix-installer-action@v23
+      - uses: DeterminateSystems/determinate-nix-action@v3.24.3
         env:
           NIX_INSTALLER_EXTRA_CONF: sandbox = false
-      - uses: DeterminateSystems/flakehub-cache-action@v3
+      - uses: DeterminateSystems/magic-nix-cache-action@v15
       - run: nix flake check -L --show-trace
