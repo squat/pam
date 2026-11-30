@@ -100,24 +100,30 @@ func (p *spicedb) SetCredentials(handle pam.Handle, flags int, args []string) er
 	return pam.ErrorIgnore
 }
 
-// AccountManagement is checks if the user has the specified relation in SpiceDB.
+// AccountManagement checks if the public key used to authenticate the user
+// has the specified permission in SpiceDB. The subject is identified by the
+// SHA256 fingerprint of the key (as printed by `ssh-keygen -lf`), so keys
+// enrolled in SpiceDB can be looked up by that stable identifier.
 func (p *spicedb) AccountManagement(handle pam.Handle, flags int, args []string) error {
 	if err := p.connect(args); err != nil {
 		return pam.ErrorService
 	}
 
 	sshAuthInfo := handle.GetEnv("SSH_AUTH_INFO_0")
-	if sshAuthInfo == "" {
-		return pam.ErrorAuth
-	}
-	sshAuthInfoLines := strings.Split(sshAuthInfo, "\n")
-	ids := make([]string, 0, len(sshAuthInfoLines))
-	for _, sshAuthInfoLine := range sshAuthInfoLines {
-		parts := strings.Split(sshAuthInfoLine, " ")
-		if len(parts) != 3 {
-			continue
+	lines := parseAuthInfo(sshAuthInfo)
+	ids := make([]string, 0, len(lines))
+	for _, line := range lines {
+		if line.keyBlob == nil {
+			continue // method without a public key (e.g. password)
 		}
-		ids = append(ids, parts[2])
+		id, ok := keyDigest(line.keyBlob)
+		if !ok {
+			continue // certificate or malformed key; skip
+		}
+		ids = append(ids, id)
+	}
+	if len(ids) == 0 {
+		return pam.ErrorAuth
 	}
 	for _, id := range ids {
 		response, err := p.client.CheckPermission(context.Background(), &v1.CheckPermissionRequest{

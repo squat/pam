@@ -11,7 +11,7 @@
   };
 
   outputs =
-    inputs:
+    { self, ... }@inputs:
     inputs.flake-parts.lib.mkFlake { inherit inputs; } {
       imports = [
         inputs.git-hooks-nix.flakeModule
@@ -76,7 +76,7 @@
           packages = {
             pam_spicedb = buildGoPAMModule {
               pname = "pam_spicedb";
-              version = "0.0.1";
+              version = self.rev or self.dirtyRev or "unknown";
               src = ./examples/pam_spicedb;
               vendorHash = null;
 
@@ -89,7 +89,7 @@
 
             pam_print = buildGoPAMModule {
               pname = "pam_print";
-              version = "0.0.1";
+              version = self.rev or self.dirtyRev or "unknown";
               src = ./examples/pam_print;
               vendorHash = null;
 
@@ -101,17 +101,78 @@
             };
           };
 
+          checks = {
+            pam_spicedb-integration = pkgs.stdenvNoCC.mkDerivation {
+              # An explicit name (no version) keeps this check non-cacheable so
+              # nix re-imports the current source directory on every evaluation
+              # rather than reusing a stale copy from the store.
+              name = "pam-spicedb-integration";
+              src = ./examples/pam_spicedb;
+              nativeBuildInputs = [
+                pkgs.go
+                pkgs.gcc
+              ];
+              buildInputs = [
+                pkgs.pam
+                pkgs.openssh
+              ];
+
+              dontBuild = true;
+              dontConfigure = true;
+              doCheck = true;
+
+              CGO_ENABLED = 1;
+              CGO_CFLAGS = "-I${pkgs.pam}/include";
+              CGO_LDFLAGS = "-L${pkgs.pam}/lib -lpam";
+
+              # The check produces no real artifact; write a marker so the
+              # derivation has a non-empty output and stdenv's installPhase
+              # succeeds.
+              installPhase = ''
+                runHook preInstall
+                mkdir -p $out
+                echo "pam_spicedb integration check passed" > $out/OK
+                runHook postInstall
+              '';
+
+              checkPhase = ''
+                # The example ships a complete vendor/ directory (including the
+                # parent github.com/squat/pam module and the spicedb test-only
+                # dependency), so build in vendor mode: fully offline, no module
+                # fetch. GOTOOLCHAIN=local uses the installed Go rather than
+                # downloading the exact version named in go.mod.
+                export GOMODCACHE="$TMPDIR/gomodcache"
+                export GOCACHE="$TMPDIR/gocache"
+                export GOFLAGS=-mod=vendor
+                export GOTOOLCHAIN=local
+
+                go build -buildmode=c-shared -o pam_spicedb.so .
+                export PAM_SPICEDB_SO="$PWD/pam_spicedb.so"
+                # TestSpiceDBRoundTrip always runs (no PAM needed);
+                # TestAccountManagement skips cleanly where Linux-PAM cannot
+                # initialize.
+                go test -tags=integration -v .
+              '';
+            };
+          };
+
           pre-commit = {
             check.enable = true;
             settings = {
               src = ./.;
               hooks = {
                 actionlint.enable = true;
-                nixfmt-rfc-style.enable = true;
+                nixfmt.enable = true;
                 gofmt.enable = true;
-                gofmt.excludes = [ "examples/pam_.*/vendor" ];
+                gofmt.excludes = [
+                  "vendor"
+                  "examples/pam_.*/vendor"
+                ];
                 govet.enable = true;
-                govet.excludes = [ "examples/pam_.*/vendor" ];
+                govet.excludes = [
+                  "vendor"
+                  "examples/pam_.*/vendor"
+                ];
                 govet.extraPackages = [ pkgs.pam ];
                 readme = {
                   enable = true;
@@ -132,7 +193,39 @@
                     pkgs.lib.getExe readmeCheck;
                   files = "README\\.md$";
                   extraPackages = [ pkgs.go ];
-                  excludes = [ "examples/pam_.*/vendor" ];
+                  excludes = [
+                    "vendor"
+                    "examples/pam_.*/vendor"
+                  ];
+                };
+                gotest = {
+                  enable = true;
+                  name = "go-test";
+                  entry =
+                    let
+                      goTest = pkgs.writeShellApplication {
+                        name = "go-test";
+                        text = ''
+                          for f in "$@"; do
+                              dir="$(dirname "$f")"
+                              (cd "$dir" && \
+                                CGO_CFLAGS="-I${pkgs.pam}/include" \
+                                CGO_LDFLAGS="-L${pkgs.pam}/lib -lpam" \
+                                CGO_ENABLED=1 go test .)
+                          done
+                        '';
+                      };
+                    in
+                    pkgs.lib.getExe goTest;
+                  files = "examples/pam_.*/.*_test\\.go$";
+                  extraPackages = [
+                    pkgs.go
+                    pkgs.openssh
+                  ];
+                  excludes = [
+                    "vendor"
+                    "examples/pam_.*/vendor"
+                  ];
                 };
               };
             };

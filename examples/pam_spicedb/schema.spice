@@ -1,0 +1,5 @@
+definition user {}
+
+definition server {
+	relation ssh: user
+}
