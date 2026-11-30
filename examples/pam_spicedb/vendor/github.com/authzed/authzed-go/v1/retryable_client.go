@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/cenkalti/backoff/v4"
-	"github.com/samber/lo"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -75,20 +74,20 @@ func NewRetryableClient(endpoint string, opts ...grpc.DialOption) (*RetryableCli
 	}, nil
 }
 
-// RetryableBulkImportRelationships is a wrapper around BulkImportRelationships.
+// RetryableBulkImportRelationships is a wrapper around ImportBulkRelationships.
 // It retries the bulk import with different conflict strategies in case of failure.
 // The conflict strategy can be one of Fail, Skip, or Touch.
 // Fail will return an error if any duplicate relationships are found.
 // Skip will ignore duplicates and continue with the import.
 // Touch will retry the import with TOUCH semantics in case of duplicates.
 func (rc *RetryableClient) RetryableBulkImportRelationships(ctx context.Context, relationships []*v1.Relationship, conflictStrategy ConflictStrategy) error {
-	bulkImportClient, err := rc.BulkImportRelationships(ctx)
+	bulkImportClient, err := rc.ImportBulkRelationships(ctx)
 	if err != nil {
 		return fmt.Errorf("error creating writer stream: %w", err)
 	}
 
 	// Error handled later during CloseAndRecv call
-	_ = bulkImportClient.Send(&v1.BulkImportRelationshipsRequest{
+	_ = bulkImportClient.Send(&v1.ImportBulkRelationshipsRequest{
 		Relationships: relationships,
 	})
 
@@ -98,7 +97,7 @@ func (rc *RetryableClient) RetryableBulkImportRelationships(ctx context.Context,
 	}
 
 	// Failure to commit transaction means the stream is closed, so it can't be reused any further
-	// The retry will be done using WriteRelationships instead of BulkImportRelationships
+	// The retry will be done using WriteRelationships instead of ImportBulkRelationships
 	// This lets us retry with TOUCH semantics in case of failure due to duplicates
 	retryable := isRetryableError(err)
 	conflict := isAlreadyExistsError(err)
@@ -131,12 +130,13 @@ func (rc *RetryableClient) writeBatchesWithRetry(ctx context.Context, relationsh
 
 	currentRetries := 0
 
-	updates := lo.Map[*v1.Relationship, *v1.RelationshipUpdate](relationships, func(item *v1.Relationship, _ int) *v1.RelationshipUpdate {
-		return &v1.RelationshipUpdate{
+	updates := make([]*v1.RelationshipUpdate, len(relationships))
+	for i, item := range relationships {
+		updates[i] = &v1.RelationshipUpdate{
 			Relationship: item,
 			Operation:    v1.RelationshipUpdate_OPERATION_TOUCH,
 		}
-	})
+	}
 
 	for {
 		cancelCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
