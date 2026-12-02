@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -18,9 +19,61 @@ import (
 	ds "github.com/authzed/spicedb/pkg/cmd/datastore"
 	srv "github.com/authzed/spicedb/pkg/cmd/server"
 	"github.com/authzed/spicedb/pkg/cmd/util"
+	"github.com/squat/pam/ssh"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
 )
+
+// generateTestKey generates a real key pair with ssh-keygen and returns the
+// public key text exactly as sshd places it in SSH_AUTH_INFO_0: the two
+// tokens "<key-type> <base64-blob>". It also returns the SHA256 fingerprint
+// as printed by `ssh-keygen -lf`. This is a local copy of the helper in the
+// pam/ssh package's tests, duplicated here because this file is gated by the
+// "integration" build tag.
+func generateTestKey(t *testing.T, alg string) (keyText, fingerprint string) {
+	t.Helper()
+	dir := t.TempDir()
+	keyPath := dir + "/key"
+	cmd := exec.Command("ssh-keygen", "-t", alg, "-N", "", "-C", "test@host", "-f", keyPath)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("ssh-keygen %s failed: %v\n%s", alg, err, out)
+	}
+	cmd = exec.Command("ssh-keygen", "-l", "-f", keyPath+".pub")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("ssh-keygen -l failed: %v", err)
+	}
+	// output: "<bits> <SHA256:xxx comment> (ED25519)"
+	fields := strings.Fields(string(out))
+	fingerprint = fields[1]
+
+	pubBytes, err := os.ReadFile(keyPath + ".pub")
+	if err != nil {
+		t.Fatalf("reading public key: %v", err)
+	}
+	// The .pub file is "type base64-blob comment"; sshd emits the first two
+	// tokens (type and blob) into session_info.
+	pf := strings.Fields(string(pubBytes))
+	keyText = pf[0] + " " + pf[1]
+	return keyText, fingerprint
+}
+
+// subjectID derives the SpiceDB subject id the module computes for a public
+// key line: the bare SHA256 digest of the wire-format blob.
+func subjectID(t *testing.T, keyText string) string {
+	t.Helper()
+	fields := strings.Fields(keyText)
+	blob, err := base64.StdEncoding.DecodeString(fields[1])
+	if err != nil {
+		t.Fatalf("decoding key blob: %v", err)
+	}
+	fp, err := (&ssh.Key{Type: fields[0], Blob: blob}).Fingerprint()
+	if err != nil {
+		t.Fatalf("fingerprinting plain key: %v", err)
+	}
+	id, _ := strings.CutPrefix(fp, "SHA256:")
+	return id
+}
 
 // moduleSO returns the path to the built pam_spicedb.so. The integration test
 // is run by the flake check, which sets PAM_SPICEDB_SO to the built module.
@@ -163,24 +216,14 @@ func newTestEnv(t *testing.T) *testEnv {
 // enrollKey generates a real ed25519 key with ssh-keygen and returns its
 // SSH_AUTH_INFO_0 publickey line. If enrolled is true it writes the matching
 // SpiceDB tuple, using the same subject id the module computes (via
-// keyDigest), so the test enrolls exactly what the module looks up.
+// Key.Fingerprint), so the test enrolls exactly what the module looks up.
 func (e *testEnv) enrollKey(t *testing.T, resourceID string, enrolled bool) string {
 	t.Helper()
 	ctx := context.Background()
 
 	keyText, _ := generateTestKey(t, "ed25519")
 	if enrolled {
-		// Decode the key blob the same way parseAuthInfo does, then derive the
-		// subject id the module will send.
-		fields := strings.Fields(keyText)
-		blob, err := base64.StdEncoding.DecodeString(fields[1])
-		if err != nil {
-			t.Fatalf("decoding key blob: %v", err)
-		}
-		id, ok := keyDigest(blob)
-		if !ok {
-			t.Fatal("keyDigest returned not-ok for a plain key")
-		}
+		id := subjectID(t, keyText)
 		rel := &v1.Relationship{
 			Resource: &v1.ObjectReference{ObjectType: "server", ObjectId: resourceID},
 			Relation: "ssh",
@@ -197,24 +240,17 @@ func (e *testEnv) enrollKey(t *testing.T, resourceID string, enrolled bool) stri
 
 // TestSpiceDBRoundTrip exercises the in-process SpiceDB server and the gRPC
 // client path without touching PAM. It validates that a key enrolled via
-// keyDigest is granted the `ssh` permission on the resource while a different
-// key is not. This runs in any environment (no PAM required), so it gives the
-// integration check real substance even where TestAccountManagement skips.
+// Key.Fingerprint is granted the `ssh` permission on the resource while a
+// different key is not. This runs in any environment (no PAM required), so it
+// gives the integration check real substance even where TestAccountManagement
+// skips.
 func TestSpiceDBRoundTrip(t *testing.T) {
 	e := newTestEnv(t)
 	ctx := context.Background()
 
 	// Enroll one key and keep its subject id.
 	keyText, _ := generateTestKey(t, "ed25519")
-	fields := strings.Fields(keyText)
-	blob, err := base64.StdEncoding.DecodeString(fields[1])
-	if err != nil {
-		t.Fatalf("decoding key blob: %v", err)
-	}
-	enrolledID, ok := keyDigest(blob)
-	if !ok {
-		t.Fatal("keyDigest returned not-ok for a plain key")
-	}
+	enrolledID := subjectID(t, keyText)
 
 	rel := &v1.Relationship{
 		Resource: &v1.ObjectReference{ObjectType: "server", ObjectId: "test-server"},
@@ -245,14 +281,7 @@ func TestSpiceDBRoundTrip(t *testing.T) {
 
 	// A different, unenrolled key must not have the permission.
 	otherText, _ := generateTestKey(t, "ed25519")
-	otherBlob, err := base64.StdEncoding.DecodeString(strings.Fields(otherText)[1])
-	if err != nil {
-		t.Fatalf("decoding other key blob: %v", err)
-	}
-	otherID, ok := keyDigest(otherBlob)
-	if !ok {
-		t.Fatal("keyDigest returned not-ok for a plain key")
-	}
+	otherID := subjectID(t, otherText)
 	if check(otherID) {
 		t.Errorf("unenrolled key %s: expected no ssh permission, got permission", otherID)
 	}
@@ -349,6 +378,3 @@ func pamCapable(t *testing.T, so string) bool {
 	_, err := pamAcctMgmt(dir, "probe", "testuser", map[string]string{})
 	return err == nil
 }
-
-// generateTestKey is defined in authinfo_test.go (same package); it compiles
-// here too because that file has no build tag.

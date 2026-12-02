@@ -17,6 +17,7 @@ import (
 
 	"github.com/squat/pam"
 	pamc "github.com/squat/pam/c"
+	"github.com/squat/pam/ssh"
 )
 
 var flagSet = flag.NewFlagSet("pam_spicedb", flag.ContinueOnError)
@@ -110,16 +111,18 @@ func (p *spicedb) AccountManagement(handle pam.Handle, flags int, args []string)
 	}
 
 	sshAuthInfo := handle.GetEnv("SSH_AUTH_INFO_0")
-	lines := parseAuthInfo(sshAuthInfo)
+	lines := ssh.ParseAuthInfo(sshAuthInfo)
 	ids := make([]string, 0, len(lines))
 	for _, line := range lines {
-		if line.keyBlob == nil {
+		if line.Key == nil {
 			continue // method without a public key (e.g. password)
 		}
-		id, ok := keyDigest(line.keyBlob)
-		if !ok {
+		fp, err := line.Key.Fingerprint()
+		if err != nil {
 			continue // certificate or malformed key; skip
 		}
+		// The bare digest is valid as a SpiceDB object id.
+		id, _ := strings.CutPrefix(fp, "SHA256:")
 		ids = append(ids, id)
 	}
 	if len(ids) == 0 {
