@@ -1,7 +1,8 @@
-package main
+package ssh
 
 import (
 	"encoding/base64"
+	"errors"
 	"os"
 	"os/exec"
 	"strings"
@@ -140,45 +141,45 @@ func TestParseAuthInfo(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			lines := parseAuthInfo(tt.input())
+			lines := ParseAuthInfo(tt.input())
 			if len(lines) != len(tt.want) {
 				t.Fatalf("expected %d lines, got %d: %+v", len(tt.want), len(lines), lines)
 			}
 			for i, w := range tt.want {
 				l := lines[i]
-				if l.method != w.method || l.submethod != w.submethod {
-					t.Errorf("line %d method = %q/%q, want %q/%q", i, l.method, l.submethod, w.method, w.submethod)
+				if l.Method != w.method || l.Submethod != w.submethod {
+					t.Errorf("line %d method = %q/%q, want %q/%q", i, l.Method, l.Submethod, w.method, w.submethod)
 				}
 				if !w.hasKey {
-					if l.keyBlob != nil {
-						t.Errorf("line %d: expected no key blob, got %x", i, l.keyBlob)
+					if l.Key != nil {
+						t.Errorf("line %d: expected no key, got %+v", i, l.Key)
 					}
 					continue
 				}
-				if l.keyBlob == nil {
-					t.Errorf("line %d: expected key blob, got none", i)
+				if l.Key == nil {
+					t.Errorf("line %d: expected key, got none", i)
 					continue
 				}
-				got, ok := keyFingerprint(l.keyBlob)
-				if !ok {
-					t.Errorf("line %d: keyFingerprint returned not-ok for a plain key", i)
+				got, err := l.Key.Fingerprint()
+				if err != nil {
+					t.Errorf("line %d: Fingerprint returned error for a plain key: %v", i, err)
 					continue
 				}
 				// The fingerprint must match `ssh-keygen -lf` for the same blob.
 				if got != tt.fpFor() {
 					t.Errorf("line %d: fingerprint = %s, want %s (ssh-keygen -lf)", i, got, tt.fpFor())
 				}
-				if w.commentSet && l.comment != w.comment {
-					t.Errorf("line %d: comment = %q, want %q", i, l.comment, w.comment)
+				if w.commentSet && l.Comment != w.comment {
+					t.Errorf("line %d: comment = %q, want %q", i, l.Comment, w.comment)
 				}
 			}
 		})
 	}
 }
 
-// TestKeyFingerprintRejectsCertificate verifies that a certificate blob is not
-// treated as a valid plain key by this module.
-func TestKeyFingerprintRejectsCertificate(t *testing.T) {
+// TestFingerprintRejectsCertificate verifies that a certificate blob is not
+// treated as a valid plain key.
+func TestFingerprintRejectsCertificate(t *testing.T) {
 	dir := t.TempDir()
 	run := func(args ...string) {
 		t.Helper()
@@ -205,17 +206,29 @@ func TestKeyFingerprintRejectsCertificate(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, ok := keyFingerprint(certBlob); ok {
-		t.Error("expected keyFingerprint to reject a certificate")
+	k := &Key{Type: cf[0], Blob: certBlob}
+	if _, err := k.Fingerprint(); !errors.Is(err, ErrCertificate) {
+		t.Errorf("expected Fingerprint to return ErrCertificate, got %v", err)
 	}
 
 	// A cert line in SSH_AUTH_INFO_0 must therefore yield no usable id.
 	v := "publickey " + cf[0] + " " + cf[1] + "\n"
-	lines := parseAuthInfo(v)
-	if len(lines) != 1 || lines[0].keyBlob == nil {
+	lines := ParseAuthInfo(v)
+	if len(lines) != 1 || lines[0].Key == nil {
 		t.Fatalf("expected one key line, got %+v", lines)
 	}
-	if _, ok := keyFingerprint(lines[0].keyBlob); ok {
-		t.Error("parsed cert line should not yield a fingerprint")
+	if _, err := lines[0].Key.Fingerprint(); !errors.Is(err, ErrCertificate) {
+		t.Errorf("parsed cert line should not yield a fingerprint, got %v", err)
+	}
+}
+
+// TestFingerprintRejectsMalformedBlob verifies that unreadable blobs report
+// ErrMalformedBlob.
+func TestFingerprintRejectsMalformedBlob(t *testing.T) {
+	for _, blob := range [][]byte{nil, {0x01}, {0xff, 0xff, 0xff, 0xff, 0x01}} {
+		k := &Key{Type: "ssh-ed25519", Blob: blob}
+		if _, err := k.Fingerprint(); !errors.Is(err, ErrMalformedBlob) {
+			t.Errorf("blob %x: expected ErrMalformedBlob, got %v", blob, err)
+		}
 	}
 }

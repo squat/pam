@@ -850,10 +850,11 @@ github.com/spiffe/go-spiffe/v2/internal/jwtutil
 github.com/spiffe/go-spiffe/v2/internal/pemutil
 github.com/spiffe/go-spiffe/v2/internal/x509util
 github.com/spiffe/go-spiffe/v2/spiffeid
-# github.com/squat/pam v0.0.0-20250530032452-b36e7bc49c5c
+# github.com/squat/pam v0.0.0-20250530032452-b36e7bc49c5c => ../..
 ## explicit; go 1.24.3
 github.com/squat/pam
 github.com/squat/pam/c
+github.com/squat/pam/ssh
 # github.com/stretchr/testify v1.12.1
 ## explicit; go 1.17
 github.com/stretchr/testify/assert
@@ -1349,3 +1350,4 @@ k8s.io/utils/ptr
 # resenje.org/singleflight v0.4.3
 ## explicit; go 1.18
 resenje.org/singleflight
+# github.com/squat/pam => ../..

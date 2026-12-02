@@ -1,6 +1,7 @@
 [![Go Reference](https://pkg.go.dev/badge/github.com/squat/pam.svg)](https://pkg.go.dev/github.com/squat/pam)
 [![Go Report Card](https://goreportcard.com/badge/github.com/squat/pam)](https://goreportcard.com/report/github.com/squat/pam)
-[![Build Status](https://github.com/squat/pam/actions/workflows/pre-commit.yml/badge.svg?branch=main)](https://github.com/squat/pam/actions/workflows/pre-commit.yml)
+[![Build Status](https://github.com/squat/pam/actions/workflows/ci.yaml/badge.svg?branch=main)](https://github.com/squat/pam/actions/workflows/ci.yaml)
+[![Built with Nix](https://img.shields.io/static/v1?logo=nixos&logoColor=white&label=&message=Built%20with%20Nix&color=41439a)](https://builtwithnix.org)
 
 # PAM
 
@@ -12,7 +13,7 @@ This allows you to easily write modules that:
 
 ## Getting Started
 
-Implementing a custom PAM service module requires implementing the [`ServiceModule` interface](/service_module.go) and registering the implementation with the `pamc` package in your main package:
+Building a custom PAM service module requires implementing the [`ServiceModule` interface](/service_module.go) and registering the implementation with the `pamc` package in your main package:
 ```go
 package main
 
@@ -30,4 +31,4 @@ Once implemented, the module can be built with:
 go build -buildmode=c-shared -o pam_go.so
 ```
 
-Take a look at the [examples directory](/examples) for implementation details.
+Take a look at the [examples directory](/examples) for reference implementations.

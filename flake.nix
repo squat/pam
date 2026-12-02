@@ -202,9 +202,15 @@
                     "examples/pam_.*/vendor"
                   ];
                 };
+                # Runs `go test` in each directory that contains tests. The
+                # examples need PAM headers to compile; the ssh package's tests
+                # shell out to ssh-keygen, so openssh is on PATH as well.
+                # Each example is its own Go module, so the hook entry cd's into
+                # the matched directory before testing it (the built-in gotest
+                # entry assumes a single root module and would fail with "main
+                # module does not contain package").
                 gotest = {
                   enable = true;
-                  name = "go-test";
                   entry =
                     let
                       goTest = pkgs.writeShellApplication {
@@ -212,7 +218,12 @@
                         text = ''
                           for f in "$@"; do
                               dir="$(dirname "$f")"
+                              # The examples vendor their dependencies, so test
+                              # the example package itself (".") rather than
+                              # everything below it ("./..."), which would try
+                              # to build the vendored packages too.
                               (cd "$dir" && \
+                                GOWORK=off \
                                 CGO_CFLAGS="-I${pkgs.pam}/include" \
                                 CGO_LDFLAGS="-L${pkgs.pam}/lib -lpam" \
                                 CGO_ENABLED=1 go test .)
@@ -221,10 +232,11 @@
                       };
                     in
                     pkgs.lib.getExe goTest;
-                  files = "examples/pam_.*/.*_test\\.go$";
+                  files = "(^ssh/|examples/pam_.*)/.*\\.go$";
                   extraPackages = [
                     pkgs.go
                     pkgs.openssh
+                    pkgs.pam
                   ];
                   excludes = [
                     "vendor"
