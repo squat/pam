@@ -117,7 +117,6 @@
                 pkgs.openssh
               ];
 
-              dontBuild = true;
               dontConfigure = true;
               doCheck = true;
 
@@ -125,17 +124,8 @@
               CGO_CFLAGS = "-I${pkgs.pam}/include";
               CGO_LDFLAGS = "-L${pkgs.pam}/lib -lpam";
 
-              # The check produces no real artifact; write a marker so the
-              # derivation has a non-empty output and stdenv's installPhase
-              # succeeds.
-              installPhase = ''
-                runHook preInstall
-                mkdir -p $out
-                echo "pam_spicedb integration check passed" > $out/OK
-                runHook postInstall
-              '';
-
-              checkPhase = ''
+              buildPhase = ''
+                runHook preBuild
                 # The example ships a complete vendor/ directory (including the
                 # parent github.com/squat/pam module and the spicedb test-only
                 # dependency), so build in vendor mode: fully offline, no module
@@ -147,11 +137,20 @@
                 export GOTOOLCHAIN=local
 
                 go build -buildmode=c-shared -o pam_spicedb.so .
+                go test -tags=integration -c -o pam_spicedb.test .
+                runHook postBuild
+              '';
+
+              checkPhase = ''
                 export PAM_SPICEDB_SO="$PWD/pam_spicedb.so"
-                # TestSpiceDBRoundTrip always runs (no PAM needed);
-                # TestAccountManagement skips cleanly where Linux-PAM cannot
-                # initialize.
-                go test -tags=integration -v .
+                ./pam_spicedb.test -test.v || exit 1
+              '';
+
+              installPhase = ''
+                runHook preInstall
+                mkdir -p $out/bin
+                cp pam_spicedb.test pam_spicedb.so schema.spice $out/bin/
+                runHook postInstall
               '';
             };
           };
