@@ -122,10 +122,16 @@ func (s *spiceDBServer) close() error {
 }
 
 // newSpiceDBServer starts an in-process SpiceDB server with an in-memory
-// datastore, listening on a fresh unix socket under dir. The returned server
-// must be closed by the caller.
-func newSpiceDBServer(ctx context.Context, dir string) (*spiceDBServer, error) {
-	socket := filepath.Join(dir, "spicedb.sock")
+// datastore, listening on a fresh unix socket. The returned server must be
+// closed by the caller.
+//
+// The socket lives at a fixed short path under TMPDIR rather than inside the
+// test's TempDir: t.TempDir() nests TestName/subtest/NNN deep under the build
+// directory, and the resulting absolute path can exceed 108 bytes (sun_path),
+// making bind fail with EINVAL. A unique file name avoids collisions between
+// concurrent test processes sharing TMPDIR.
+func newSpiceDBServer(ctx context.Context) (*spiceDBServer, error) {
+	socket := filepath.Join(os.TempDir(), fmt.Sprintf("pam_spicedb_test_%d.sock", os.Getpid()))
 
 	dsCfg := *ds.NewConfigWithOptionsAndDefaults(
 		ds.WithEngine(ds.MemoryEngine),
@@ -191,7 +197,7 @@ func newTestEnv(t *testing.T) *testEnv {
 	ctx := context.Background()
 	dir := t.TempDir()
 
-	s, err := newSpiceDBServer(ctx, dir)
+	s, err := newSpiceDBServer(ctx)
 	if err != nil {
 		t.Fatalf("starting in-process spicedb: %v", err)
 	}
@@ -308,11 +314,6 @@ func (e *testEnv) pamConfig(t *testing.T, so string) (confdir, service string) {
 func TestAccountManagement(t *testing.T) {
 	so := moduleSO(t)
 
-	// Probe whether PAM can start a stack in this environment at all. Some
-	// sandboxes (e.g. a bare nix shell without a full login context) cannot
-	// initialize Linux-PAM; pam_start fails with PAM_SYSTEM_ERR even for a
-	// trivial config. Skip rather than fail there — the test needs a
-	// PAM-capable runtime (NixOS VM or container).
 	if !pamCapable(t, so) {
 		t.Skip("PAM cannot start a stack in this environment")
 	}
@@ -364,10 +365,11 @@ func TestAccountManagement(t *testing.T) {
 	}
 }
 
-// pamCapable reports whether a PAM stack can be started in this environment.
-// It loads the module via a minimal config and checks that pam_start succeeds
-// (a non-nil error from Run means pam_start or pam_putenv failed, which
-// indicates PAM itself is unavailable rather than a policy decision).
+// pamCapable reports whether PAM can start a stack in this environment. It
+// starts the module via a minimal config and checks that pam_start succeeds;
+// the module's own policy result (the return code from pam_acct_mgmt) is
+// deliberately ignored, so this only fails where Linux-PAM itself cannot
+// initialize, not where the module denies the probe.
 func pamCapable(t *testing.T, so string) bool {
 	t.Helper()
 	dir := t.TempDir()

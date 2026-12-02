@@ -16,10 +16,20 @@ package main
 #include <stdlib.h>
 
 // Thin wrappers so cgo does not have to parse the PAM_NONNULL-attributed
-// prototypes directly.
+// prototypes directly. Linux-PAM declares the conversation pointer nonnull
+// (PAM_NONNULL((1,3,5))), so passing NULL is undefined behavior and makes
+// pam_start fail with PAM_SYSTEM_ERR on recent GCC. The module under test
+// never prompts, so the no-op conversation below is never called.
+static int conv_noop(int nmsg, const struct pam_message **msg,
+    struct pam_response **resp, void *appdata_ptr) {
+    (void)nmsg; (void)msg; (void)resp; (void)appdata_ptr;
+    return PAM_CONV_ERR;
+}
+static struct pam_conv conv = {conv_noop, NULL};
+
 static int harness_start(const char *service, const char *user,
     const char *confdir, pam_handle_t **pamh) {
-    return pam_start_confdir(service, user, NULL, confdir, pamh);
+    return pam_start_confdir(service, user, &conv, confdir, pamh);
 }
 static int harness_acct_mgmt(pam_handle_t *pamh) {
     return pam_acct_mgmt(pamh, 0);
