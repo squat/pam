@@ -117,7 +117,6 @@
                 pkgs.openssh
               ];
 
-              dontBuild = true;
               dontConfigure = true;
               doCheck = true;
 
@@ -125,17 +124,8 @@
               CGO_CFLAGS = "-I${pkgs.pam}/include";
               CGO_LDFLAGS = "-L${pkgs.pam}/lib -lpam";
 
-              # The check produces no real artifact; write a marker so the
-              # derivation has a non-empty output and stdenv's installPhase
-              # succeeds.
-              installPhase = ''
-                runHook preInstall
-                mkdir -p $out
-                echo "pam_spicedb integration check passed" > $out/OK
-                runHook postInstall
-              '';
-
-              checkPhase = ''
+              buildPhase = ''
+                runHook preBuild
                 # The example ships a complete vendor/ directory (including the
                 # parent github.com/squat/pam module and the spicedb test-only
                 # dependency), so build in vendor mode: fully offline, no module
@@ -147,11 +137,20 @@
                 export GOTOOLCHAIN=local
 
                 go build -buildmode=c-shared -o pam_spicedb.so .
+                go test -tags=integration -c -o pam_spicedb.test .
+                runHook postBuild
+              '';
+
+              checkPhase = ''
                 export PAM_SPICEDB_SO="$PWD/pam_spicedb.so"
-                # TestSpiceDBRoundTrip always runs (no PAM needed);
-                # TestAccountManagement skips cleanly where Linux-PAM cannot
-                # initialize.
-                go test -tags=integration -v .
+                ./pam_spicedb.test -test.v || exit 1
+              '';
+
+              installPhase = ''
+                runHook preInstall
+                mkdir -p $out/bin
+                cp pam_spicedb.test pam_spicedb.so schema.spice $out/bin/
+                runHook postInstall
               '';
             };
           };
@@ -202,9 +201,15 @@
                     "examples/pam_.*/vendor"
                   ];
                 };
+                # Runs `go test` in each directory that contains tests. The
+                # examples need PAM headers to compile; the ssh package's tests
+                # shell out to ssh-keygen, so openssh is on PATH as well.
+                # Each example is its own Go module, so the hook entry cd's into
+                # the matched directory before testing it (the built-in gotest
+                # entry assumes a single root module and would fail with "main
+                # module does not contain package").
                 gotest = {
                   enable = true;
-                  name = "go-test";
                   entry =
                     let
                       goTest = pkgs.writeShellApplication {
@@ -212,7 +217,12 @@
                         text = ''
                           for f in "$@"; do
                               dir="$(dirname "$f")"
+                              # The examples vendor their dependencies, so test
+                              # the example package itself (".") rather than
+                              # everything below it ("./..."), which would try
+                              # to build the vendored packages too.
                               (cd "$dir" && \
+                                GOWORK=off \
                                 CGO_CFLAGS="-I${pkgs.pam}/include" \
                                 CGO_LDFLAGS="-L${pkgs.pam}/lib -lpam" \
                                 CGO_ENABLED=1 go test .)
@@ -221,10 +231,11 @@
                       };
                     in
                     pkgs.lib.getExe goTest;
-                  files = "examples/pam_.*/.*_test\\.go$";
+                  files = "(^ssh/|examples/pam_.*)/.*\\.go$";
                   extraPackages = [
                     pkgs.go
                     pkgs.openssh
+                    pkgs.pam
                   ];
                   excludes = [
                     "vendor"
