@@ -32,3 +32,7 @@ go build -buildmode=c-shared -o pam_go.so
 ```
 
 Take a look at the [examples directory](/examples) for reference implementations.
+
+## Subpackages
+
+* [`ssh`](/ssh/authinfo.go): parses SSH authentication data provided to PAM modules, primarily the `SSH_AUTH_INFO_0` environment variable set by OpenSSH's sshd, and computes `ssh-keygen -lf` style SHA256 fingerprints of the public keys used for authentication.
